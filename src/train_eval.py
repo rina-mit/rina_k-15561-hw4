@@ -37,9 +37,10 @@ TOP_SHARE = 0.10  # ops can pre-position spare crew/aircraft for ~10% of flights
 
 # reference palette (dataviz skill), fixed order
 C = {"ops_lgbm": "#257de0", "booking_lgbm": "#f47230", "ops_logreg": "#00b894",
-     "hist_rule": "#666666", "always_on_time": "#b3b3b3"}
+     "hist_rule": "#666666", "live_rule": "#6a4ce2", "always_on_time": "#b3b3b3"}
 NAMES = {"always_on_time": "Always 'on time' (non-AI)",
          "hist_rule": "Historical-rate rule (non-AI)",
+         "live_rule": "Live rule: hist. rate + recent airport delays (non-AI)",
          "ops_logreg": "Logistic regression (T-2h)",
          "booking_lgbm": "LightGBM, booking-time features",
          "ops_lgbm": "LightGBM (T-2h)  - chosen model"}
@@ -134,6 +135,60 @@ def day_bootstrap(df, p_a, p_b, n=300, seed=SEED):
     return np.percentile(diffs, [2.5, 97.5]).tolist(), float(np.mean(diffs))
 
 
+# ---------------------------------------------------------------- operational view
+HOUR_BINS, HOUR_LABELS = [0, 9, 12, 15, 18, 24], ["5-9h", "9-12h", "12-15h", "15-18h", "18-24h"]
+
+
+def _topk_daily(d, score, share=TOP_SHARE, by=("day", "origin")):
+    """Each day and airport, flag the top `share` of that day's flights - a fixed daily
+    alert budget per station, which is how an OCC desk is actually staffed."""
+    g = d.assign(s=score).groupby(list(by), observed=True)["s"]
+    r, n = g.rank(method="first", ascending=False), g.transform("size")
+    flag = r <= np.ceil(share * n)
+    y = d.delayed.values == 1
+    return {"precision": float(y[flag].mean()), "recall": float(y[flag].sum() / y.sum()),
+            "flagged_share": float(flag.mean())}
+
+
+def daily_top10_bootstrap(te, preds, pairs=(("ops_lgbm", "hist_rule"), ("ops_lgbm", "live_rule"),
+                                              ("ops_lgbm", "booking_lgbm")), n=300, seed=SEED):
+    """95% CI for the gap in daily-per-airport top-10% precision, resampling whole days."""
+    d = te.assign(day=te.sched_dt.dt.date, origin=te.origin.astype(str)).reset_index(drop=True)
+    days = np.array(sorted(d.day.unique())); pos = {x: np.where(d.day.values == x)[0] for x in days}
+    rng = np.random.default_rng(seed); out = {f"{a}-{b}": [] for a, b in pairs}
+    for _ in range(n):
+        pick = rng.choice(days, len(days)); idx = np.concatenate([pos[x] for x in pick])
+        sub = d.iloc[idx].copy()
+        sub["day"] = np.repeat(np.arange(len(pick)), [len(pos[x]) for x in pick])  # duplicates stay separate days
+        for a, b in pairs:
+            out[f"{a}-{b}"].append(_topk_daily(sub, preds[a][idx])["precision"] -
+                                   _topk_daily(sub, preds[b][idx])["precision"])
+    return {k: {"mean": float(np.mean(v)), "ci95": np.percentile(v, [2.5, 97.5]).tolist()} for k, v in out.items()}
+
+
+def operational_view(te, preds):
+    d = te.assign(day=te.sched_dt.dt.date, origin=te.origin.astype(str),
+                  hour_bin=pd.cut(te.sched_hour, HOUR_BINS, labels=HOUR_LABELS))
+    out = {"daily_top10_per_airport": {}, "by_hour": {}}
+    for k in NAMES:
+        if k == "always_on_time":
+            continue
+        out["daily_top10_per_airport"][k] = _topk_daily(d.assign(s=preds[k]), preds[k])
+    # threshold-free, within each departure-hour bank
+    for hb, g in d.groupby("hour_bin", observed=True):
+        idx = g.index; pos = d.index.get_indexer(idx)
+        row = {"n": int(len(g)), "base_rate": float(g.delayed.mean())}
+        for k in ("hist_rule", "live_rule", "ops_logreg", "ops_lgbm"):
+            p = preds[k][pos]
+            row[k] = {"roc_auc": float(roc_auc_score(g.delayed, p)),
+                      "pr_auc": float(average_precision_score(g.delayed, p)),
+                      "pr_lift": float(average_precision_score(g.delayed, p) / g.delayed.mean()),
+                      **{f"bank_{a}": b for a, b in
+                         _topk_daily(g.assign(s=p), p, by=("day", "origin")).items()}}
+        out["by_hour"][str(hb)] = row
+    return out
+
+
 # ---------------------------------------------------------------- main
 def main():
     df = build_dataset()
@@ -146,6 +201,17 @@ def main():
 
     rule = HistoricalRateRule().fit(tr)
     preds_va["hist_rule"], preds_te["hist_rule"] = rule.predict_proba(va), rule.predict_proba(te)
+    # Non-AI rule that ALSO uses the real-time signal: a weighted average of the historical rate
+    # and the share of flights delayed at the same airport in the last 3h. The single weight is
+    # picked on October (like every threshold), then frozen. Separates "value of real-time data"
+    # from "value of ML".
+    def live(d, h, w):
+        c = d.cong_share_delayed.values
+        return np.where(np.isnan(c), h, (1 - w) * h + w * c)
+    grid = np.round(np.arange(0, 1.01, 0.1), 1)
+    LIVE_W = float(max(grid, key=lambda w: average_precision_score(va.delayed, live(va, preds_va["hist_rule"], w))))
+    preds_va["live_rule"] = live(va, preds_va["hist_rule"], LIVE_W)
+    preds_te["live_rule"] = live(te, preds_te["hist_rule"], LIVE_W)
 
     lr = make_logreg().fit(tr[OPS_FEATURES], tr.delayed)
     preds_va["ops_logreg"] = lr.predict_proba(va[OPS_FEATURES])[:, 1]
@@ -169,6 +235,14 @@ def main():
 
     ci, mean_diff = day_bootstrap(te, preds_te["ops_lgbm"], preds_te["hist_rule"])
     ci_lr, mean_lr = day_bootstrap(te, preds_te["ops_lgbm"], preds_te["ops_logreg"])
+    ci_live, mean_live = day_bootstrap(te, preds_te["ops_lgbm"], preds_te["live_rule"])
+    ci_live_h, mean_live_h = day_bootstrap(te, preds_te["live_rule"], preds_te["hist_rule"])
+    ops_view = operational_view(te, preds_te)
+    ops_view["live_rule_weight"] = LIVE_W
+    ops_view["daily_top10_bootstrap"] = daily_top10_bootstrap(te, preds_te)
+    pd.DataFrame({k: preds_te[k] for k in NAMES}, index=te.index).assign(
+        sched_dt=te.sched_dt.values, origin=te.origin.astype(str).values,
+        sched_hour=te.sched_hour.values, delayed=te.delayed.values).to_parquet(OUT / "test_predictions.parquet")
 
     # ------------- error analysis on test (chosen model)
     te = te.assign(p=preds_te["ops_lgbm"], p_rule=preds_te["hist_rule"])
@@ -217,10 +291,13 @@ def main():
         "results": res,
         "bootstrap_prauc_diff_lgbm_minus_rule": {"mean": mean_diff, "ci95": ci},
         "bootstrap_prauc_diff_lgbm_minus_logreg": {"mean": mean_lr, "ci95": ci_lr},
+        "bootstrap_prauc_diff_lgbm_minus_live_rule": {"mean": mean_live, "ci95": ci_live},
+        "bootstrap_prauc_diff_live_rule_minus_hist_rule": {"mean": mean_live_h, "ci95": ci_live_h},
+        "operational": ops_view,
         "lgbm_best_iteration": {k: int(v.best_iteration_) for k, v in models.items()},
     }
     (OUT / "metrics.json").write_text(json.dumps(summary, indent=2, default=float))
-    make_figures(te, va, preds_te, res, imp, daily, recall_by_size, seg_hour)
+    make_figures(te, va, preds_te, res, imp, daily, recall_by_size, seg_hour, ops_view)
     print(table.round(3).to_string())
     print(json.dumps({k: summary[k] for k in ("data", "bootstrap_prauc_diff_lgbm_minus_rule",
                                               "bootstrap_prauc_diff_lgbm_minus_logreg",
@@ -235,13 +312,13 @@ def _style(ax):
     ax.grid(axis="y", color="#eeeeee", linewidth=0.8); ax.set_axisbelow(True)
 
 
-def make_figures(te, va, preds_te, res, imp, daily, recall_by_size, seg_hour):
+def make_figures(te, va, preds_te, res, imp, daily, recall_by_size, seg_hour, ops):
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10})
     y = te.delayed.values
 
     # 1. precision-recall curves
     fig, ax = plt.subplots(figsize=(7, 4.6), dpi=160)
-    for k in ["ops_lgbm", "booking_lgbm", "ops_logreg", "hist_rule"]:
+    for k in ["ops_lgbm", "booking_lgbm", "ops_logreg", "live_rule", "hist_rule"]:
         pr, rc, _ = precision_recall_curve(y, preds_te[k])
         ax.plot(rc, pr, color=C[k], lw=2, label=f"{NAMES[k]}  (PR-AUC {res[k]['test']['pr_auc']:.2f})")
     ax.axhline(y.mean(), color=C["always_on_time"], lw=1.5, ls="--",
@@ -286,21 +363,17 @@ def make_figures(te, va, preds_te, res, imp, daily, recall_by_size, seg_hour):
     ax.set_title("Daily delay rate, Nov-Dec 2023: the rule cannot see bad days", loc="left", fontsize=11)
     fig.autofmt_xdate(); fig.tight_layout(); fig.savefig(FIG / "daily_tracking.png"); plt.close(fig)
 
-    # 5. recall by delay size and by hour
-    fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.6), dpi=160)
-    ax = axes[0]
-    ax.bar(recall_by_size.index.astype(str), recall_by_size["mean"], color=C["ops_lgbm"], width=0.6)
-    for i, v in enumerate(recall_by_size["mean"]):
-        ax.text(i, v + 0.02, f"{v:.0%}", ha="center", fontsize=9, color="#333333")
-    ax.set_ylim(0, 1); ax.set_ylabel("Recall at chosen threshold"); _style(ax)
-    ax.set_title("Caught, by size of delay", loc="left", fontsize=10.5)
-    ax = axes[1]
-    ax.bar(seg_hour.index.astype(str), seg_hour["recall_model"], color=C["ops_lgbm"], width=0.6)
-    for i, v in enumerate(seg_hour["recall_model"]):
-        ax.text(i, v + 0.02, f"{v:.0%}", ha="center", fontsize=9, color="#333333")
-    ax.set_ylim(0, 1); _style(ax)
-    ax.set_title("Caught, by scheduled departure hour", loc="left", fontsize=10.5)
-    fig.tight_layout(); fig.savefig(FIG / "recall_segments.png"); plt.close(fig)
+    # 5. within-bank ranking quality by hour (threshold-free)
+    fig, ax = plt.subplots(figsize=(8, 3.8), dpi=160)
+    banks = list(ops["by_hour"].keys()); ks = ["hist_rule", "live_rule", "ops_lgbm"]; w = 0.26
+    for j, k in enumerate(ks):
+        vals = [ops["by_hour"][h][k]["pr_lift"] for h in banks]
+        ax.bar(np.arange(len(banks)) + (j - 1) * w, vals, width=w - 0.03, color=C[k], label=NAMES[k])
+    ax.axhline(1, color="#999999", lw=1, ls="--", label="No skill (lift = 1)")
+    ax.set_xticks(np.arange(len(banks)), [f"{h}\n(base {ops['by_hour'][h]['base_rate']:.0%})" for h in banks])
+    ax.set_ylabel("PR-AUC ÷ base rate (lift)"); _style(ax); ax.set_ylim(0, 2.6); ax.legend(frameon=False, fontsize=8, loc="upper left", ncol=2)
+    ax.set_title("Ranking quality within each departure bank (no threshold involved)", loc="left", fontsize=10.5)
+    fig.tight_layout(); fig.savefig(FIG / "bank_lift.png"); plt.close(fig)
 
 
 if __name__ == "__main__":

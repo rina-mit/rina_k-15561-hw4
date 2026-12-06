@@ -2,7 +2,7 @@
 
 **Webpage:** https://rina-mit.github.io/rina_k-15561-hw4/
 
-This project predicts whether a flight leaving JFK, LGA or EWR will depart 15 or more minutes late. The prediction is made **2 hours before scheduled departure**, for an airline operations-control desk. A LightGBM model is compared with a historical-rate rule (non-AI), logistic regression, and a booking-time-only LightGBM. Training uses Jan–Sep 2023, validation uses October, and the held-out test set is Nov–Dec 2023.
+This project predicts whether a flight leaving JFK, LGA or EWR will depart 15 or more minutes late. The prediction is made **2 hours before scheduled departure**, for an airline operations-control desk. A LightGBM model is compared with two non-AI rules (a static historical-rate table, and a rule that also uses live airport delays), logistic regression, and a booking-time-only LightGBM. Training uses Jan–Sep 2023, validation uses October, and the held-out test set is Nov–Dec 2023.
 
 ## Data
 [nycflights23](https://github.com/moderndive/nycflights23) (CC0), commit `ea09faf26385070c90d49c30fb016e3f2e87719f`. It contains every 2023 departure from the three NYC airports (BTS on-time data), hourly airport weather, and aircraft metadata. The raw `.rda` files are included in `data/raw/`. To re-download them, run `bash scripts/download_data.sh`.
@@ -20,11 +20,12 @@ python scripts/build_page.py --repo https://github.com/rina-mit/rina_k-15561-hw4
 
 | Output | What it contains | Used on webpage in |
 |---|---|---|
-| `outputs/metrics.json` | all validation/test metrics, thresholds, bootstrap CIs, data counts | every number |
+| `outputs/metrics.json` | all validation/test metrics, thresholds, live-rule weight, bootstrap CIs, daily-budget and per-bank results, data counts | every number |
 | `outputs/test_metrics.csv` | results table | §6 |
 | `outputs/segment_by_hour.csv`, `segment_by_origin.csv`, `segment_by_carrier.csv`, `recall_by_delay_size.csv` | error analysis | §7 |
 | `outputs/feature_importance_shap.csv` | mean \|SHAP\| per feature | §6 |
 | `outputs/daily_rates.csv` | actual vs predicted daily delay rate | §6 |
+| `outputs/test_predictions.parquet` | every method's test-set score per flight (for re-analysis) | — |
 | `outputs/figures/*.png` | the five figures | §6–7 |
 | `models/ops_lgbm.joblib` | trained model + threshold | `predict.py` |
 
