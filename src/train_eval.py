@@ -209,7 +209,8 @@ def main():
         c = d.cong_share_delayed.values
         return np.where(np.isnan(c), h, (1 - w) * h + w * c)
     grid = np.round(np.arange(0, 1.01, 0.1), 1)
-    LIVE_W = float(max(grid, key=lambda w: average_precision_score(va.delayed, live(va, preds_va["hist_rule"], w))))
+    LIVE_GRID = {float(w): float(average_precision_score(va.delayed, live(va, preds_va["hist_rule"], w))) for w in grid}
+    LIVE_W = max(LIVE_GRID, key=LIVE_GRID.get)
     preds_va["live_rule"] = live(va, preds_va["hist_rule"], LIVE_W)
     preds_te["live_rule"] = live(te, preds_te["hist_rule"], LIVE_W)
 
@@ -239,6 +240,7 @@ def main():
     ci_live_h, mean_live_h = day_bootstrap(te, preds_te["live_rule"], preds_te["hist_rule"])
     ops_view = operational_view(te, preds_te)
     ops_view["live_rule_weight"] = LIVE_W
+    ops_view["live_rule_weight_grid_val_prauc"] = LIVE_GRID
     ops_view["daily_top10_bootstrap"] = daily_top10_bootstrap(te, preds_te)
     pd.DataFrame({k: preds_te[k] for k in NAMES}, index=te.index).assign(
         sched_dt=te.sched_dt.values, origin=te.origin.astype(str).values,
