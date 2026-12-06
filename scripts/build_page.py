@@ -43,7 +43,10 @@ def main():
     boot_live, boot_lh = m["bootstrap_prauc_diff_lgbm_minus_live_rule"], m["bootstrap_prauc_diff_live_rule_minus_hist_rule"]
     imp = pd.read_csv(OUT / "feature_importance_shap.csv", index_col=0)
     L, H, LV = R["ops_lgbm"], R["hist_rule"], R["live_rule"]
-    LW = O["live_rule_weight"]
+    LW = O["live_rule_weight"]; LG = O["live_rule_weight_grid_val_prauc"]
+    grid_head = "".join(f"<th>{float(w):.1f}</th>" for w in LG)
+    grid_row = "".join(f'<td{" class=best" if float(w) == LW else ""}>{v:.3f}</td>' for w, v in LG.items())
+    B0 = R["booking_lgbm"]
 
     def ci(b):
         return f"{b['mean']:+.3f} (95% CI {b['ci95'][0]:+.3f} to {b['ci95'][1]:+.3f})"
@@ -92,7 +95,7 @@ h3{{font-size:1.05rem;margin:24px 0 8px}} .sub{{color:var(--muted);margin:0 0 24
 .kpi{{border:1px solid var(--line);border-radius:8px;padding:14px 16px}} .kpi b{{display:block;font-size:1.6rem}} .kpi span{{color:var(--muted);font-size:.88rem}}
 table{{border-collapse:collapse;width:100%;font-size:.9rem;margin:12px 0}} th,td{{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}}
 th{{font-weight:600;color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.02em}} td:nth-child(n+3){{font-variant-numeric:tabular-nums}}
-td:nth-child(2){{white-space:nowrap}} tr.hl td{{background:#eef5fd;font-weight:600}} figure{{margin:20px 0}} img{{max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px}}
+td:nth-child(2){{white-space:nowrap}} td.best{{font-weight:700;background:#eef5fd}} tr.hl td{{background:#eef5fd;font-weight:600}} figure{{margin:20px 0}} img{{max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px}}
 figcaption{{color:var(--muted);font-size:.88rem;margin-top:6px}} code{{background:#f2f2f2;padding:1px 5px;border-radius:3px;font-size:.88em}}
 .table-wrap{{overflow-x:auto}} footer{{margin-top:56px;color:var(--muted);font-size:.85rem}}
 </style></head><body><main>
@@ -100,11 +103,11 @@ figcaption{{color:var(--muted);font-size:.88rem;margin-top:6px}} code{{backgroun
 <h1>Predicting NYC departure delays two hours ahead</h1>
 <p class="sub">15.561 HW4 · AI-assisted machine learning project · Data: all {D['n_train']+D['n_val']+D['n_test']+D['n_cancelled_excluded']:,} flights that left JFK, LGA and EWR in 2023 · <a href="{a.repo}">Code &amp; data on GitHub</a></p>
 
-<div class="tldr"><b>Bottom line.</b> A LightGBM model that looks at the schedule, the weather and how delayed the airport has been in the last few hours ranks flights by delay risk better than both non-AI rules we tried. On two months it never saw, it reaches PR-AUC <b>{f3(L['pr_auc'])}</b>. A static historical-rate table gets {f3(H['pr_auc'])}, and a hand-built rule that also uses the live airport-delay signal gets {f3(LV['pr_auc'])}. About {gain_data/(L['pr_auc']-H['pr_auc']):.0%} of the gain over the static table comes from <b>real-time data</b>, which a simple rule can use too. The rest comes from <b>ML</b> combining many signals on one consistent scale. Under a realistic operating constraint the advantage is <b>modest</b>. If each airport can act on its 10% riskiest flights every day, {pct(DT['ops_lgbm']['precision'],1)} of the model's flags are real delays, compared with {pct(DT['hist_rule']['precision'],1)} for the static table ({cipp(DB['ops_lgbm-hist_rule'])}).</div>
+<div class="tldr"><b>Bottom line.</b> A LightGBM model that looks at the schedule, the weather and how delayed the airport has been in the last few hours ranks flights by delay risk better than both non-AI rules we tried. On two months it never saw, it reaches PR-AUC <b>{f3(L['pr_auc'])}</b>. A static historical-rate table gets {f3(H['pr_auc'])}, and a hand-built rule that also uses the live airport-delay signal gets {f3(LV['pr_auc'])}. Both ingredients seem to matter. ML on schedule data alone does not beat the table, and a simple rule using live data closes only part of the gap. How the gain splits between “data” and “ML” depends on the order of comparison, though, so we do not read it as a causal attribution (section 6.1). Under a realistic operating constraint the advantage is <b>modest</b>. If each airport could act on its 10% riskiest flights every day, {pct(DT['ops_lgbm']['precision'],1)} of the model's flags would be real delays, compared with {pct(DT['hist_rule']['precision'],1)} for the static table ({cipp(DB['ops_lgbm-hist_rule'])}). This is a retrospective, after-the-fact evaluation (section 6.2).</div>
 
 <div class="kpis">
 <div class="kpi"><b>{f3(L['pr_auc'])}</b><span>PR-AUC, chosen model (live rule {f3(LV['pr_auc'])}, static rule {f3(H['pr_auc'])}, no-skill {f3(D['delay_rate_test'])})</span></div>
-<div class="kpi"><b>{pct(DT['ops_lgbm']['precision'],1)}</b><span>hit rate with a fixed daily budget of 10% of flights per airport (static rule {pct(DT['hist_rule']['precision'],1)})</span></div>
+<div class="kpi"><b>{pct(DT['ops_lgbm']['precision'],1)}</b><span>hit rate with a daily budget of 10% of flights per airport, assessed retrospectively (static rule {pct(DT['hist_rule']['precision'],1)})</span></div>
 <div class="kpi"><b>{f3(L['brier'])}</b><span>Brier score, lower is better (static rule {f3(H['brier'])})</span></div>
 <div class="kpi"><b>{early['ops_lgbm']['pr_lift']:.1f}×</b><span>lift over base rate for 5–9 am flights, the weakest bank (other banks {min(other_lifts):.1f}–{max(other_lifts):.1f}×)</span></div>
 </div>
@@ -150,7 +153,7 @@ figcaption{{color:var(--muted);font-size:.88rem;margin-top:6px}} code{{backgroun
   <ul><li><b>PR-AUC</b> (average precision): how well the model ranks the real delays near the top. This is the headline metric because the OCC works down a ranked list. No-skill = the base rate.</li>
   <li><b>ROC-AUC</b>, for comparison with other studies.</li>
   <li><b>Brier score</b>: are the probabilities themselves trustworthy (calibration)?</li>
-  <li><b>Daily alert budget (operational metric).</b> Each day, at each airport, the method flags its 10% riskiest departures. We then measure how many flags are real delays (precision) and what share of all delays they cover (recall). This mirrors an OCC that has a fixed number of standby crews and spare aircraft per station per day. Pooling two months and taking the global top 10% instead would send most alerts to storm days, when the whole airport is late, and would overstate every method.</li>
+  <li><b>Daily alert budget (operational metric).</b> Each day, at each airport, the method flags its 10% riskiest departures. We then measure how many flags are real delays (precision) and what share of all delays they cover (recall). This approximates an OCC with a fixed number of standby crews and spare aircraft per station per day. The top 10% is chosen <b>after the fact</b>, from the whole day's scores (see the caveat in section 6.2). Pooling two months and taking the global top 10% instead would send most alerts to storm days, when the whole airport is late, and would overstate every method.</li>
   <li><b>Per-departure-bank, threshold-free metrics</b> (PR-AUC divided by that bank's base rate). Delay rates range from 9% in the morning to 22% at night, so one shared probability threshold would mechanically flag few morning flights.</li></ul></li>
 <li><b>Uncertainty.</b> Delays cluster by day (one storm delays hundreds of flights), so confidence intervals come from a bootstrap that resamples <b>whole days</b> of the test period (300 resamples).</li>
 </ul>
@@ -164,21 +167,32 @@ figcaption{{color:var(--muted);font-size:.88rem;margin-top:6px}} code{{backgroun
 <figure>{img("pr_curves.png", "Precision-recall curves for all methods on the test months")}<figcaption>Precision-recall curves on the test months.</figcaption></figure>
 
 <h3>6.1 Is it the ML, or the real-time data?</h3>
-<p>To separate the two, we built a <b>non-AI rule that uses the same live signal</b>: a weighted average of the historical rate and the share of flights delayed at the airport in the last 3 hours. Its one weight ({LW:.1f}) was chosen on October, like every threshold. The four steps then decompose the gain:</p>
+<p>To separate the two, we built a <b>non-AI rule that uses the same live signal</b>: a weighted average of the static historical rate and the share of flights delayed at the same airport in the last 3 hours. The live signal is the model's most important feature (below), and a duty manager could compute it from the departures board.</p>
+<p><b>How the {1-LW:.0%} : {LW:.0%} weighting was set.</b> We had no prior basis for a weight, so we treated it like every decision threshold in this project: we tried weights on the live signal from 0 to 1 in steps of 0.1, scored each on the <b>October validation month</b>, kept the one with the highest PR-AUC, and froze it before touching the test months.</p>
 <div class="table-wrap"><table>
-<tr><th>Step</th><th>PR-AUC</th><th>Gain</th></tr>
-<tr><td>Static historical table (no live data, no ML)</td><td>{f3(H['pr_auc'])}</td><td></td></tr>
-<tr><td>+ live airport delays, combined by hand</td><td>{f3(LV['pr_auc'])}</td><td>{ci(boot_lh)}: value of <b>real-time data</b></td></tr>
-<tr><td>+ ML (LightGBM) on all T-2h features</td><td>{f3(L['pr_auc'])}</td><td>{ci(boot_live)}: value of <b>ML</b> beyond the hand rule</td></tr>
-<tr><td>ML without live data (booking-time LightGBM)</td><td>{f3(R['booking_lgbm']['pr_auc'])}</td><td>about the same as the static table</td></tr>
+<tr><th>Weight on live signal</th>{grid_head}</tr>
+<tr><td>Validation PR-AUC</td>{grid_row}</tr>
 </table></div>
-<p>Both parts matter, and neither works alone. ML on schedule data only does no better than the lookup table, and a live signal added by hand recovers only part of the gain. The model's advantage over the live rule is largest where a single hand-set blend fits badly: in the morning, when the live signal is empty, and in the evening peak (section 7). Within the 3–6 pm bank, the live rule almost matches the model. The top model features by mean |SHAP| are {top_feats}.</p>
+<p>The curve is flat around the optimum (0.2–0.4 all lie within 0.01), so the result does not depend on that exact choice. Fitting one weight on validation data is a minimal form of learning. We still count the rule as non-AI because it is a fixed, transparent formula a person could set by trial and error.</p>
+<p><b>Comparing the models step by step.</b> Each row adds one ingredient to the row above it:</p>
+<div class="table-wrap"><table>
+<tr><th>Path A: live data first, then ML</th><th>PR-AUC</th><th>Gain at this step</th></tr>
+<tr><td>Static historical table</td><td>{f3(H['pr_auc'])}</td><td></td></tr>
+<tr><td>+ live airport delays, combined by the rule above</td><td>{f3(LV['pr_auc'])}</td><td>{ci(boot_lh)}</td></tr>
+<tr><td>+ ML (LightGBM) on all T-2h features</td><td>{f3(L['pr_auc'])}</td><td>{ci(boot_live)}</td></tr>
+<tr><th>Path B: ML first, then live data</th><th></th><th></th></tr>
+<tr><td>Static historical table</td><td>{f3(H['pr_auc'])}</td><td></td></tr>
+<tr><td>+ ML on booking-time features only</td><td>{f3(B0['pr_auc'])}</td><td>{B0['pr_auc']-H['pr_auc']:+.3f}</td></tr>
+<tr><td>+ live data (weather and congestion)</td><td>{f3(L['pr_auc'])}</td><td>{L['pr_auc']-B0['pr_auc']:+.3f}</td></tr>
+</table></div>
+<p><b>How to read this.</b> The split between “data” and “ML” <b>depends on the order</b>. Path A credits about {gain_data/(L['pr_auc']-H['pr_auc']):.0%} of the total gain to live data, and Path B credits almost all of it. The two ingredients interact: ML helps mainly when it has live data to work with. Path A's step also includes the morning hours, where the live signal is empty. Its size depends on how good our hand rule is, and a better-designed rule could close more of the gap. So these are <b>incremental gains along one sequence of comparisons</b>, not a causal attribution. What the comparisons do support: (1) without live data, neither ML nor rules beat the static table by much; (2) with live data, the ML model beats our best hand rule by a margin whose confidence interval excludes zero. Within the 3–6 pm bank the hand rule almost matches the model (section 7). The top model features by mean |SHAP| are {top_feats}.</p>
 <figure>{img("feature_importance.png", "Feature importance by mean absolute SHAP value")}<figcaption>The share of recent departures that were delayed (<code>cong_share_delayed</code>) is the strongest single signal: delays propagate.</figcaption></figure>
 <figure>{img("daily_tracking.png", "Daily actual vs predicted delay rate")}<figcaption>The static rule's average prediction stays flat at about 24%, inherited from the stormy training summer. The model tracks the actual daily delay rate, including the 18 December storm.</figcaption></figure>
 <figure>{img("calibration.png", "Calibration plot")}<figcaption>Calibration: the model's probabilities match observed rates. The static rule's are too high throughout because of the seasonal shift.</figcaption></figure>
 
 <h3>6.2 Under an operational budget the gain is real but small</h3>
-<p>With a fixed daily budget of 10% of flights per airport, the model's hit rate is {pct(DT['ops_lgbm']['precision'],1)}. Against the static table that is {cipp(DB['ops_lgbm-hist_rule'])}, against the live rule {cipp(DB['ops_lgbm-live_rule'])}, and against the booking-time model {cipp(DB['ops_lgbm-booking_lgbm'])}. The pooled top-10% comparison ({pct(L['precision_top10'])} vs {pct(H['precision_top10'])}) looked far better, because much of it came from identifying <i>which days</i> are bad, and that is easy once half the airport is already late. Inside a single day the ranking problem is much harder, and every method converges to roughly 30%. For an OCC with a fixed daily staff, the honest summary is that the model adds about 2–3 correct flags per 100 alerts. Where resources can flex across days (for example calling in reserve crews on bad days), the day-level signal is worth more.</p>
+<p><b>Caveat: this is a retrospective evaluation.</b> To pick “the top 10% of the day”, we ranked all of a day's flights at once, after the fact. A live desk cannot do that. At 8 am it has T-2h scores only for flights up to about 10 am, and the scores for evening flights do not exist yet, because their congestion and weather inputs are still in the future. A live deployment would need a rule that decides flight by flight, such as a probability cut-off set in advance or a running quota. Its precision could be lower than the figures here. The daily budget metric is therefore a <b>benchmark for comparing methods on equal terms</b>, not a forecast of live performance. The same applies to the per-bank budget figures in section 7.</p>
+<p>With a fixed daily budget of 10% of flights per airport, the model's hit rate is {pct(DT['ops_lgbm']['precision'],1)}. Against the static table that is {cipp(DB['ops_lgbm-hist_rule'])}, against the live rule {cipp(DB['ops_lgbm-live_rule'])}, and against the booking-time model {cipp(DB['ops_lgbm-booking_lgbm'])}. The pooled top-10% comparison ({pct(L['precision_top10'])} vs {pct(H['precision_top10'])}) looked far better, because much of it came from identifying <i>which days</i> are bad, and that is easy once half the airport is already late. Inside a single day the ranking problem is much harder, and every method converges to roughly 30%. For an OCC with a fixed daily staff, the honest summary is that in this retrospective benchmark the model adds about 2–3 correct flags per 100 alerts. Where resources can flex across days (for example calling in reserve crews on bad days), the day-level signal is worth more.</p>
 
 <h3>6.3 A single yes/no threshold</h3>
 <p>For reference, each method's probability threshold was set to maximise F1 on October and then frozen:</p>
@@ -189,7 +203,7 @@ figcaption{{color:var(--muted);font-size:.88rem;margin-top:6px}} code{{backgroun
 <p>These numbers depend heavily on the threshold, and one global threshold flags very different shares of flights by time of day, because base rates differ. We therefore compare methods on the threshold-free and budgeted metrics above. In practice the threshold should come from the airline's cost of a missed delay versus a false alarm, which we do not know.</p>
 
 <h2>7. Where it still fails</h2>
-<p>All comparisons here are within each departure bank and threshold-free (lift = PR-AUC ÷ the bank's own delay rate), plus precision under the same daily 10%-per-airport budget applied inside the bank.</p>
+<p>All comparisons here are within each departure bank and threshold-free (lift = PR-AUC ÷ the bank's own delay rate), plus precision under the same daily 10%-per-airport budget applied inside the bank (retrospective, as in 6.2).</p>
 <div class="table-wrap"><table>
 <tr><th>Bank</th><th>Test flights</th><th>Delay rate</th><th>Lift: static</th><th>Lift: live rule</th><th>Lift: model</th><th>Budget precision: static</th><th>Budget precision: live</th><th>Budget precision: model</th></tr>
 {bank_rows}
@@ -222,10 +236,10 @@ figcaption{{color:var(--muted);font-size:.88rem;margin-top:6px}} code{{backgroun
 </ul>
 
 <h2>10. Conclusion</h2>
-<p>For an OCC desk, the ML model is the best of the options tested, but its value should be stated carefully. Real-time airport data is essential, since ML on the schedule alone is no better than a lookup table. ML then adds a significant further gain by combining that live data with weather, carrier, route and time of day on one calibrated scale ({f3(L['pr_auc'])} vs {f3(LV['pr_auc'])} PR-AUC for the best hand rule). Under a realistic fixed daily budget per airport the gain shrinks to a few correct flags per 100 alerts. The model is most useful as a calibrated, re-ranked watch-list that also signals which days are going to be bad. It is least useful for early-morning departures. The most promising next step is adding the inbound aircraft's delay, which would also address the morning gap.</p>
+<p>For an OCC desk, the ML model is the best of the options tested, but its value should be stated carefully. Live airport data appears essential, since ML on the schedule alone is no better than a lookup table. With live data, the ML model ranks flights better than the best hand rule we built ({f3(L['pr_auc'])} vs {f3(LV['pr_auc'])} PR-AUC). How much of the improvement to credit to “data” versus “ML” depends on the order of comparison and is not a causal split. In a retrospective benchmark with a fixed daily budget per airport, the gain shrinks to a few correct flags per 100 alerts. Live performance would need to be checked with a decision rule that works flight by flight. The model is most useful as a calibrated, re-ranked watch-list that also signals which days are going to be bad. It is least useful for early-morning departures. The most promising next step is adding the inbound aircraft's delay, which would also address the morning gap.</p>
 
 <h2>Reproduce</h2>
-<p>The evaluation in sections 6–7 was revised after the author challenged an earlier draft: a live-data non-AI rule was added, the top-10% metric was changed from pooled to a daily per-airport budget, and the morning analysis was made threshold-free. All numbers and figures on this page are produced by <code>python src/train_eval.py</code> and assembled by <code>python scripts/build_page.py</code>. See the <a href="{a.repo}#readme">README</a>.</p>
+<p>The evaluation in sections 6–7 was revised after the author challenged an earlier draft: a live-data non-AI rule was added (with its weight chosen on validation data), the data-vs-ML comparison was reframed as order-dependent increments rather than a causal split, the top-10% metric was changed from pooled to a daily per-airport budget and labelled as retrospective, and the morning analysis was made threshold-free. All numbers and figures on this page are produced by <code>python src/train_eval.py</code> and assembled by <code>python scripts/build_page.py</code>. See the <a href="{a.repo}#readme">README</a>.</p>
 <footer>Built for MIT Sloan 15.561 (Fall 2026), HW4. Developed with an AI coding agent (Claude). The problem framing, evaluation choices and claims were reviewed by the author, and the process is described in a separate reflection report.</footer>
 </main></body></html>"""
     DOCS.mkdir(exist_ok=True)
